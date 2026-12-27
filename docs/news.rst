@@ -15,6 +15,7 @@ Changed
 ~~~~~~~
 
 - Clarify error message when the launcher fails to spawn processes.
+- Show cancellation results next to each job on the Jobs page when JavaScript is enabled.
 
 Removed
 ~~~~~~~
