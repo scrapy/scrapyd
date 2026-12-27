@@ -257,6 +257,45 @@ def no_microseconds(timelike):
 
 
 class Jobs(PrefixHeaderMixin, resource.Resource):
+    # Keep the normal form submission as a fallback when JavaScript is disabled.
+    cancel_script = """
+                <script>
+                    document.querySelectorAll('form[action$="/cancel.json"]').forEach((form) => {
+                        form.addEventListener("submit", async (event) => {
+                            if (event.defaultPrevented) {
+                                return;  // The confirm() dialog was dismissed.
+                            }
+                            event.preventDefault();
+                            const button = form.querySelector("input[type='submit']");
+                            const status = form.querySelector('[role="status"]');
+                            const body = new FormData(form);
+                            const job = body.get("job");
+                            button.disabled = true;
+                            status.textContent = `Canceling job ${job}…`;
+                            try {
+                                const response = await fetch(form.action, { method: "POST", body });
+                                if (!response.ok) {
+                                    throw new Error(`HTTP ${response.status} ${response.statusText}`);
+                                }
+                                const data = await response.json();
+                                if (data.status === "error") {
+                                    throw new Error(data.message);
+                                }
+                                if (data.prevstate === "pending") {
+                                    status.textContent = `Canceled job ${job} (was pending).`;
+                                    return;
+                                }
+                                status.textContent = data.prevstate === "running"
+                                    ? `Sent cancellation request for running job ${job}.`
+                                    : `Job ${job} was not found.`;
+                            } catch (error) {
+                                status.textContent = `Could not cancel job ${job}: ${error.message}`;
+                            }
+                            button.disabled = false;
+                        });
+                    });
+                </script>"""
+
     def __init__(self, root):
         super().__init__()
         self.root = root
@@ -285,6 +324,7 @@ class Jobs(PrefixHeaderMixin, resource.Resource):
             <input type="hidden" name="project" value="{escape(project)}">
             <input type="hidden" name="job" value="{escape(job)}">
             <input type="submit" style="float: left;" value="Cancel">
+            <span role="status"></span>
             </form>
             """
         )
@@ -359,39 +399,6 @@ class Jobs(PrefixHeaderMixin, resource.Resource):
     def render_GET(self, txrequest):
         self.base_path = self.get_base_path(txrequest)
 
-        # If the cancel.json webservice is mounted (the same condition that adds the Cancel column), intercept the
-        # submission of the Cancel forms to call cancel.json via JavaScript, so that the browser stays on the /jobs
-        # page and the JSON response is displayed in place, instead of navigating to the raw JSON response.
-        cancel_status = ""
-        cancel_script = ""
-        if b"cancel.json" in self.root.children:
-            cancel_status = """
-                <p id="cancel-status" role="status" aria-live="polite"></p>"""
-            cancel_script = """
-                <script>
-                    document.querySelectorAll('form[action$="/cancel.json"]').forEach((form) => {
-                        form.addEventListener("submit", (event) => {
-                            if (event.defaultPrevented) {
-                                return;  // The confirm() dialog was dismissed.
-                            }
-                            event.preventDefault();
-                            const button = form.querySelector("input[type='submit']");
-                            button.disabled = true;
-                            fetch(form.action, { method: "POST", body: new FormData(form) })
-                                .then((response) => response.json())
-                                .then((data) => {
-                                    document.getElementById("cancel-status").textContent = JSON.stringify(data);
-                                })
-                                .catch((error) => {
-                                    document.getElementById("cancel-status").textContent = String(error);
-                                })
-                                .finally(() => {
-                                    button.disabled = false;
-                                });
-                        });
-                    });
-                </script>"""
-
         content = dedent(
             f"""\
             <!DOCTYPE html>
@@ -411,7 +418,7 @@ class Jobs(PrefixHeaderMixin, resource.Resource):
             </head>
             <body>
                 <h1>Jobs</h1>
-                <p><a href="./">Go up</a></p>{cancel_status}
+                <p><a href="./">Go up</a></p>
                 <table id="jobs">
                     <thead>
 {indent(self.prepare_headers(), "                        ")}
@@ -434,7 +441,7 @@ class Jobs(PrefixHeaderMixin, resource.Resource):
                         </tr>
 {indent(self.prepare_finished(), "                        ")}
                     </tbody>
-                </table>{cancel_script}
+                </table>{self.cancel_script if "Cancel" in self.headers else ""}
             </body>
             </html>
             """
